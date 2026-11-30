@@ -2,6 +2,8 @@
 
 A 1v1 arena fighting game that runs entirely in the browser. Two players connect with a short code and fight each other in real time, with **no game server**.
 
+**Play it here: https://rihyx.github.io/claude-hackathon-game/**
+
 ## The idea
 
 Multiplayer games normally need a backend: something to host matches, relay every move, and hold the game state. That means servers to run, pay for, and keep online.
