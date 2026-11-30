@@ -43,7 +43,16 @@ async function connect(code, local) {
     const id = Math.random().toString(36).slice(2);
     const ch = new BroadcastChannel('rift-duel-' + code);
     const seen = new Set();
-    ch.onmessage = ({ data: m }) => {
+    const lag = +new URLSearchParams(location.search).get('lag') || 0;
+    let lastDue = 0;
+    ch.onmessage = ev => {
+      if (!lag) return recv(ev);
+      // Simulated latency + jitter, kept in order like a reliable channel.
+      const due = Math.max(lastDue, performance.now() + lag * (0.7 + Math.random() * 0.9));
+      lastDue = due;
+      setTimeout(() => recv(ev), due - performance.now());
+    };
+    const recv = ({ data: m }) => {
       if (m.to && m.to !== id) return;
       if (m.n === '_hi' || m.n === '_hi2') {
         if (m.n === '_hi') ch.postMessage({ from: id, to: m.from, n: '_hi2' });
@@ -93,7 +102,7 @@ function resetRound() {
 }
 
 function resetMatch() {
-  S = { ph: 'count', pt: 3, w: -1, sc: [0, 0], p: [], pr: [], z: [], ev: [], t: 0 };
+  S = { ph: 'count', pt: 3, w: -1, sc: [0, 0], p: [], pr: [], z: [], ev: [], t: S?.t ?? 0 };
   resetRound();
 }
 
@@ -162,6 +171,7 @@ function damage(i, amt, x, y) {
 
 function applyInput(i, m) {
   if (!S || !m) return;
+  if (m.t === 'ping') { pingEcho = m.c; if (m.rtt != null) net_.rtt = m.rtt; return; }
   if (m.t === 'rematch') { if (S.ph === 'match') resetMatch(); return; }
   if (S.ph !== 'fight') return;
   const p = S.p[i], e = S.p[1 - i];
@@ -260,7 +270,7 @@ const r1 = v => Math.round(v * 10) / 10;
 const r2 = v => Math.round(v * 100) / 100;
 function snapshot() {
   return {
-    ph: S.ph, pt: r2(S.pt), w: S.w, sc: S.sc,
+    t: S.t, pg: pingEcho, ph: S.ph, pt: r2(S.pt), w: S.w, sc: S.sc,
     p: S.p.map(p => ({ x: r1(p.x), y: r1(p.y), hp: p.hp, face: r2(p.face), slow: r2(p.slow), cd: p.cd.map(r2) })),
     pr: S.pr.map(b => ({ id: b.id, k: b.k, o: b.o, x: r1(b.x), y: r1(b.y) })),
     z: S.z.map(z => ({ id: z.id, k: z.k, o: z.o, x: r1(z.x), y: r1(z.y), r: z.r, d: r2(z.d), tot: z.tot })),
@@ -271,14 +281,28 @@ function snapshot() {
 // ───────────────────────── Session ─────────────────────────
 
 let net = null, isHost = false, me = 0, peer = null, connected = false;
-let snapPrev = null, snapCur = null;   // guest-side snapshots
 let lastEv = 0;
+let pingEcho = 0;                      // host: last ping stamp from guest, echoed in snapshots
+const net_ = { rtt: null, off: null, jit: 0.01, delay: 0.06, rate: 0, cnt: 0, cntT: 0, lastPg: 0 };
+let snaps = [];                        // guest: snapshot buffer, ordered by host time
+// Guest-side prediction of own movement, so clicks feel instant despite latency.
+const pred = { on: false, x: 0, y: 0, tx: 0, ty: 0, mv: false, hold: 0, face: 0 };
 const mouse = { x: W / 2, y: H / 2 };
 
 function sendInput(m) {
   if (!connected) return;
-  if (isHost) applyInput(0, m);
-  else net.send('in', m, peer);
+  if (isHost) return applyInput(0, m);
+  net.send('in', m, peer);
+  const cur = snaps[snaps.length - 1];
+  if (!cur || cur.ph !== 'fight') return;
+  if (m.t === 'move') {
+    const tgt = { x: clamp(m.x, PR, W - PR), y: clamp(m.y, PR, H - PR) };
+    collide(tgt);
+    if (!pred.on) { pred.x = cur.p[me].x; pred.y = cur.p[me].y; pred.face = cur.p[me].face; }
+    Object.assign(pred, { on: true, mv: true, tx: tgt.x, ty: tgt.y });
+  } else if (m.t === 'attack' || m.t === 'stop' || (m.t === 'cast' && m.i === 1 && cur.p[me].cd[1] <= 0)) {
+    pred.on = false;                  // server-driven from here
+  }
 }
 
 function setStatus(t) { $('status').textContent = t; }
@@ -313,13 +337,12 @@ async function start(code, host) {
     net.on('st', (s, from) => {
       if (!peer) { peer = from; connected = true; $('lobby').classList.add('hide'); }
       if (from !== peer) return;
-      s.rt = performance.now();
-      snapPrev = snapCur; snapCur = s;
+      onSnapshot(s);
     });
   }
   net.onLeave(id => {
     if (id !== peer) return;
-    connected = false; S = null; snapCur = snapPrev = null;
+    connected = false; S = null; snaps = [];
     $('over').classList.add('hide');
     $('lobby').classList.remove('hide');
     $('hosting').classList.add('hide');
@@ -350,23 +373,66 @@ if (location.hash.length > 1) {
 // ───────────────────────── View (interpolated on guest) ─────────────────────────
 
 const lerp = (a, b, t) => a + (b - a) * t;
-function getView() {
+
+function onSnapshot(s) {
+  const now = performance.now() / 1000, off = now - s.t;
+  // Clock offset tracks the fastest deliveries; lateness beyond it is jitter.
+  net_.off = net_.off == null ? off : Math.min(off, net_.off + 0.0005);
+  net_.jit = lerp(net_.jit, off - net_.off, 0.1);
+  net_.cnt++;
+  if (now - net_.cntT >= 1) { net_.rate = net_.cnt; net_.cnt = 0; net_.cntT = now; }
+  if (s.pg && s.pg !== net_.lastPg) { net_.lastPg = s.pg; net_.rtt = performance.now() - s.pg; }
+  snaps.push(s);
+  if (snaps.length > 40) snaps.shift();
+}
+
+// Guest: render slightly in the past, interpolating between buffered snapshots
+// so uneven packet arrival does not show up as stutter.
+function getView(dt = 0) {
   if (isHost) return S;
-  if (!snapCur) return null;
-  if (!snapPrev) return snapCur;
-  const a = clamp((performance.now() - snapCur.rt) / Math.max(16, snapCur.rt - snapPrev.rt), 0, 1);
-  const prevPr = new Map(snapPrev.pr.map(b => [b.id, b]));
-  return {
-    ...snapCur,
-    p: snapCur.p.map((p, i) => {
-      const q = snapPrev.p[i];
-      return q ? { ...p, x: lerp(q.x, p.x, a), y: lerp(q.y, p.y, a) } : p;
-    }),
-    pr: snapCur.pr.map(b => {
-      const q = prevPr.get(b.id);
-      return q ? { ...b, x: lerp(q.x, b.x, a), y: lerp(q.y, b.y, a) } : b;
-    }),
-  };
+  const n = snaps.length;
+  if (!n) return null;
+  const want = clamp(0.04 + net_.jit * 2.5, 0.05, 0.25);
+  net_.delay = lerp(net_.delay, want, Math.min(1, dt * 2));
+  const rt = performance.now() / 1000 - net_.off - net_.delay;
+  let i = n - 1;
+  while (i > 0 && snaps[i - 1].t > rt) i--;
+  const b = snaps[i], a = snaps[i - 1];
+  let v = b;
+  if (a && b.t > a.t && rt < b.t) {
+    const f = clamp((rt - a.t) / (b.t - a.t), 0, 1);
+    const prevPr = new Map(a.pr.map(q => [q.id, q]));
+    v = {
+      ...b,
+      p: b.p.map((p, k) => {
+        const q = a.p[k];
+        // Big jumps (blink, respawn) should snap, not glide.
+        return Math.hypot(p.x - q.x, p.y - q.y) > 120 ? p : { ...p, x: lerp(q.x, p.x, f), y: lerp(q.y, p.y, f) };
+      }),
+      pr: b.pr.map(o => {
+        const q = prevPr.get(o.id);
+        return q ? { ...o, x: lerp(q.x, o.x, f), y: lerp(q.y, o.y, f) } : o;
+      }),
+    };
+  }
+  return predictSelf(v, dt);
+}
+
+function predictSelf(v, dt) {
+  const srv = snaps[snaps.length - 1].p[me], mine = v.p[me];
+  if (v.ph !== 'fight' || !pred.on) { pred.on = false; return v; }
+  const err = Math.hypot(srv.x - pred.x, srv.y - pred.y);
+  if (err > 170) { pred.on = false; return v; }          // server disagrees: trust it
+  if (pred.mv) {
+    if (moveToward(pred, pred.tx, pred.ty, SPEED * (srv.slow > 0 ? 0.5 : 1) * dt)) { pred.mv = false; pred.hold = 0.7; }
+  } else {
+    // Arrived: wait for the server to catch up, then hand control back.
+    pred.hold -= dt;
+    if (err < 5 || pred.hold <= 0) { pred.on = false; return v; }
+  }
+  const p = v.p.slice();
+  p[me] = { ...mine, x: pred.x, y: pred.y, face: pred.face };
+  return { ...v, p };
 }
 
 // ───────────────────────── Effects ─────────────────────────
@@ -511,6 +577,10 @@ function render(v, dt, t) {
   ctx.fillStyle = COLORS[1]; ctx.fillText(v.sc[1], W / 2 + 34, 36);
   ctx.font = '500 11px system-ui'; ctx.fillStyle = '#ffffff66'; ctx.fillText(`first to ${WIN_SCORE}`, W / 2, 52);
 
+  ctx.font = '500 11px ui-monospace, monospace'; ctx.textAlign = 'left'; ctx.fillStyle = '#ffffff77';
+  const ms = net_.rtt == null ? '…' : Math.round(net_.rtt) + 'ms';
+  ctx.fillText(isHost ? `ping ${ms} · host` : `ping ${ms} · ${net_.rate} upd/s · jitter ${Math.round(net_.jit * 1000)}ms · buffer ${Math.round(net_.delay * 1000)}ms`, 12, 20);
+
   if (v.ph === 'count') centerText(Math.ceil(v.pt) || 'FIGHT', 'Get ready');
   else if (v.ph === 'end') centerText(v.w === me ? 'ROUND WON' : 'ROUND LOST', null, v.w === me ? '#5fe08a' : '#ff6b6b');
   else if (v.ph === 'match') centerText(v.w === me ? 'VICTORY' : 'DEFEAT', `${v.sc[0]} : ${v.sc[1]}`, v.w === me ? '#5fe08a' : '#ff6b6b');
@@ -566,17 +636,34 @@ addEventListener('keydown', e => {
 
 // ───────────────────────── Main loop ─────────────────────────
 
-let last = performance.now(), acc = 0, sendAcc = 0;
+let last = performance.now(), lastSim = performance.now(), acc = 0, sendAcc = 0, pingAcc = 0;
 const TICK = 1 / 60;
+
+function hostTick(now) {
+  const dt = Math.min(0.25, (now - lastSim) / 1000); lastSim = now;
+  if (!(isHost && connected && S)) return;
+  acc += dt;
+  while (acc >= TICK) { step(TICK); acc -= TICK; }
+  sendAcc += dt;
+  if (sendAcc >= 1 / 30) { sendAcc %= 1 / 30; net.send('st', snapshot(), peer); }
+}
+
+// Browsers freeze requestAnimationFrame and throttle timers in hidden tabs, which
+// would stall the match for the guest. Worker timers keep ticking, so the host
+// simulation is driven from one whenever the tab is not visible.
+try {
+  const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),16)'], { type: 'text/javascript' })));
+  w.onmessage = () => { if (document.hidden) hostTick(performance.now()); };
+} catch {}
+
 function frame(now) {
   const dt = Math.min(0.1, (now - last) / 1000); last = now;
-  if (isHost && connected && S) {
-    acc += dt;
-    while (acc >= TICK) { step(TICK); acc -= TICK; }
-    sendAcc += dt;
-    if (sendAcc >= 1 / 30) { sendAcc = 0; net.send('st', snapshot(), peer); }
+  hostTick(now);
+  if (!isHost && connected) {
+    pingAcc += dt;
+    if (pingAcc >= 1) { pingAcc = 0; net.send('in', { t: 'ping', c: performance.now(), rtt: net_.rtt }, peer); }
   }
-  const v = getView();
+  const v = getView(dt);
   if (v) {
     for (const e of v.ev) if (e.id > lastEv) { lastEv = e.id; handleEvent(e); }
     $('over').classList.toggle('hide', v.ph !== 'match');
@@ -588,4 +675,4 @@ function frame(now) {
 requestAnimationFrame(frame);
 
 // Test hook (used by automated checks only).
-window.__game = { get state() { return getView(); }, get connected() { return connected; }, sendInput };
+window.__game = { get state() { return getView(); }, get connected() { return connected; }, get net() { return { ...net_ }; }, sendInput };
