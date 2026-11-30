@@ -2,7 +2,7 @@
 
 A 1v1 arena fighting game that runs entirely in the browser. Two players connect with a short code and fight each other in real time, with **no game server**.
 
-**Play it here: https://rihyx.github.io/claude-hackathon-game/**
+**Play it here: https://rihyx.github.io/Rift-Duel/**
 
 ## The idea
 
