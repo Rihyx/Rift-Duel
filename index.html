@@ -28,7 +28,8 @@
   button.alt { background: #2c3350; color: #e8ecf5; }
   input { font: inherit; width: 130px; text-align: center; text-transform: uppercase; letter-spacing: 4px; font-weight: 700; padding: 11px; border-radius: 10px; border: 1px solid #2c3350; background: #0b0d14; color: #fff; }
   .row { display: flex; gap: 8px; justify-content: center; margin-top: 12px; }
-  .or { opacity: .4; margin: 16px 0 4px; font-size: 12px; }
+  h2 { font-size: 13px; font-weight: 600; text-transform: uppercase; letter-spacing: 2px; opacity: .55; margin: 26px 0 12px; }
+  #menu h2:first-child { margin-top: 0; }
   #code { font-size: 46px; font-weight: 800; letter-spacing: 10px; margin: 8px 0; color: #4cc9f0; user-select: text; }
   #status { margin-top: 16px; min-height: 20px; font-size: 14px; opacity: .8; }
   .hide { display: none !important; }
@@ -46,11 +47,17 @@
     <h1>RIFT DUEL</h1>
     <div class="sub">1v1 arena · peer-to-peer · no server</div>
     <div id="menu">
+      <h2>Play with a friend</h2>
       <button id="create">Create game</button>
-      <div class="or">— or join with a code —</div>
       <div class="row">
         <input id="joinCode" maxlength="5" placeholder="CODE" autocomplete="off">
         <button id="join" class="alt">Join</button>
+      </div>
+      <h2>Play with a bot</h2>
+      <div class="row">
+        <button class="alt" data-bot="easy">Easy</button>
+        <button class="alt" data-bot="normal">Normal</button>
+        <button class="alt" data-bot="hard">Hard</button>
       </div>
     </div>
     <div id="hosting" class="hide">
@@ -62,7 +69,7 @@
   </div>
 </div>
 
-<div id="over" class="hide"><button id="rematch">Rematch</button></div>
+<div id="over" class="hide"><div class="row"><button id="rematch">Rematch</button><button id="menuBtn" class="alt">Menu</button></div></div>
 
 <script type="module" src="game.js"></script>
 </body>

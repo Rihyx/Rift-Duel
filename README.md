@@ -12,6 +12,11 @@ Rift Duel asks whether a real-time multiplayer game can work without any of that
 
 The game itself is a small MOBA-style duel: a compact arena with obstacles to hide behind, two heroes, and four skills each. First to win 3 rounds takes the match.
 
+## Game modes
+
+- **Play with a friend.** Create a game and share the code or invite link.
+- **Play with a bot.** A solo match against a computer opponent on Easy, Normal, or Hard. The bot runs in your browser too: it aims with lead, dodges bolts and area spells, flanks around walls, and reacts slower and less accurately on lower difficulties.
+
 ## How it works without a server
 
 The two browsers talk to each other directly over WebRTC, peer to peer.

@@ -278,6 +278,127 @@ function snapshot() {
   };
 }
 
+// ───────────────────────── Bot (drives player 1 in solo mode) ─────────────────────────
+
+// react: seconds before it responds to a threat · aim: aiming error · dodge: chance to
+// react to a given threat at all · gap: pause between casts · lead: how well it leads targets
+const BOT_LEVELS = {
+  easy: { react: 0.5, aim: 0.24, dodge: 0.3, gap: [1.1, 2.0], lead: 0.3 },
+  normal: { react: 0.28, aim: 0.1, dodge: 0.65, gap: [0.5, 1.1], lead: 0.8 },
+  hard: { react: 0.13, aim: 0.03, dodge: 0.92, gap: [0.2, 0.5], lead: 1 },
+};
+let bot = null;
+const rnd = (a, b) => a + Math.random() * (b - a);
+
+function clearLine(a, b, r = 6) {
+  const d = Math.hypot(b.x - a.x, b.y - a.y), n = Math.ceil(d / 12);
+  for (let i = 1; i < n; i++) if (inObstacle(lerp(a.x, b.x, i / n), lerp(a.y, b.y, i / n), r)) return false;
+  return true;
+}
+
+// Has the bot noticed this threat yet, and did it decide to react to it?
+function botNotices(key) {
+  let n = bot.seen.get(key);
+  if (!n) bot.seen.set(key, n = { at: S.t + bot.react * rnd(0.7, 1.3), dodge: Math.random() < bot.dodge });
+  return n.dodge && S.t >= n.at;
+}
+
+function botThink(dt) {
+  const b = S.p[1], e = S.p[0];
+  if (S.ph !== 'fight') { bot.castT = rnd(0.5, 1.2); bot.moveT = 0; bot.seen.clear(); bot.px = e.x; bot.py = e.y; bot.vx = bot.vy = 0; return; }
+  const act = m => applyInput(1, m);
+  const moveTo = (x, y) => act({ t: 'move', x, y });
+
+  // Estimate where the player is heading, to lead shots.
+  const vx = (e.x - bot.px) / dt, vy = (e.y - bot.py) / dt;
+  bot.px = e.x; bot.py = e.y;
+  if (Math.hypot(vx, vy) < SPEED * 1.5) { bot.vx = lerp(bot.vx, vx, 0.2); bot.vy = lerp(bot.vy, vy, 0.2); }
+  bot.castT -= dt; bot.moveT -= dt; bot.dodgeT -= dt;
+  if (bot.seen.size > 60) bot.seen.clear();
+  const d = Math.hypot(e.x - b.x, e.y - b.y);
+  const speed = SPEED * (b.slow > 0 ? 0.5 : 1);
+
+  // 1. Get out of incoming area spells.
+  for (const z of S.z) {
+    if (z.o !== 0 || !botNotices('z' + z.id)) continue;
+    const dz = Math.hypot(b.x - z.x, b.y - z.y), safe = z.r + PR + 12;
+    if (dz >= safe) continue;
+    const base = dz > 1 ? Math.atan2(b.y - z.y, b.x - z.x) : rnd(0, 6.28);
+    let ang = base;
+    for (const off of [0, 0.7, -0.7, 1.4, -1.4, 2.1, -2.1, 3.14]) {
+      if (!inObstacle(z.x + Math.cos(base + off) * (safe + 30), z.y + Math.sin(base + off) * (safe + 30), PR)) { ang = base + off; break; }
+    }
+    const tx = z.x + Math.cos(ang) * (safe + 30), ty = z.y + Math.sin(ang) * (safe + 30);
+    const walkTime = Math.hypot(tx - b.x, ty - b.y) / speed;
+    if (z.d < walkTime && b.cd[1] <= 0) act({ t: 'cast', i: 1, x: tx, y: ty });
+    else moveTo(tx, ty);
+    bot.dodgeT = bot.moveT = 0.3;
+    return;
+  }
+
+  // 2. Sidestep fire bolts on a collision course.
+  for (const o of S.pr) {
+    if (o.o !== 0 || o.k !== 'bolt') continue;
+    const sp = Math.hypot(o.vx, o.vy), ux = o.vx / sp, uy = o.vy / sp;
+    const rx = b.x - o.x, ry = b.y - o.y, along = rx * ux + ry * uy, perp = ux * ry - uy * rx;
+    if (along < 0 || along > 420 || Math.abs(perp) > PR + 24 || !botNotices('p' + o.id)) continue;
+    let sgn = perp >= 0 ? 1 : -1;
+    if (inObstacle(b.x - uy * sgn * 70, b.y + ux * sgn * 70, PR)) sgn = -sgn;
+    moveTo(b.x - uy * sgn * 70, b.y + ux * sgn * 70);
+    bot.dodgeT = bot.moveT = 0.35;
+    return;
+  }
+  if (bot.dodgeT > 0) return;
+
+  const los = clearLine(b, e);
+
+  // 3. Spells, with a human-ish pause between casts.
+  if (bot.castT <= 0) {
+    const aimAt = (t, spread) => ({
+      x: e.x + bot.vx * t * bot.lead + rnd(-1, 1) * spread * bot.aim,
+      y: e.y + bot.vy * t * bot.lead + rnd(-1, 1) * spread * bot.aim,
+    });
+    let cast = null;
+    if (b.cd[3] <= 0 && d < SKILLS[3].range + 60 && (e.slow > 0.7 || Math.random() < 0.2)) cast = { i: 3, ...aimAt(1.0, 260) };
+    else if (b.cd[2] <= 0 && d < SKILLS[2].range + 40) cast = { i: 2, ...aimAt(0.45, 220) };
+    else if (b.cd[0] <= 0 && los && d < 640) cast = { i: 0, ...aimAt(d / SKILLS[0].speed, d * 1.2) };
+    else if (b.cd[1] <= 0 && b.hp < 40 && e.hp > b.hp && d < 220) cast = { i: 1, x: b.x - (e.x - b.x), y: b.y - (e.y - b.y) };
+    else if (b.cd[1] <= 0 && d > 430 && e.hp < 45 && los) cast = { i: 1, x: e.x, y: e.y };
+    if (cast) { act({ t: 'cast', ...cast }); bot.castT = rnd(...bot.gap); }
+    else bot.castT = 0.1;
+  }
+
+  // 4. Positioning: attack when it has a shot, flank when blocked, strafe now and then.
+  if (bot.moveT > 0) return;
+  if (!los) {
+    // Find the nearest spot around the player with a clear line of fire.
+    let best = null, bd = 1e9;
+    for (let k = 0; k < 12; k++) {
+      const a = k * Math.PI / 6, q = { x: e.x + Math.cos(a) * 190, y: e.y + Math.sin(a) * 190 };
+      if (inObstacle(q.x, q.y, PR) || !clearLine(q, e)) continue;
+      const dd = Math.hypot(q.x - b.x, q.y - b.y);
+      if (dd < bd) { bd = dd; best = q; }
+    }
+    if (best) moveTo(best.x, best.y); else act({ t: 'attack' });
+    bot.moveT = 0.5;
+  } else if (Math.random() < 0.4 && d < ATK.range + 80) {
+    const a = Math.atan2(e.y - b.y, e.x - b.x) + (Math.random() < 0.5 ? 1 : -1) * rnd(1.2, d < 150 ? 2.4 : 1.7);
+    moveTo(b.x + Math.cos(a) * rnd(80, 140), b.y + Math.sin(a) * rnd(80, 140));
+    bot.moveT = rnd(0.35, 0.6);
+  } else {
+    act({ t: 'attack' });
+    bot.moveT = rnd(0.7, 1.3);
+  }
+}
+
+function startBot(level) {
+  isHost = true; me = 0; connected = true; peer = null;
+  bot = { level, ...BOT_LEVELS[level], castT: 1, moveT: 0, dodgeT: 0, px: 0, py: 0, vx: 0, vy: 0, seen: new Map() };
+  history.replaceState(null, '', location.pathname + location.search);
+  resetMatch();
+  $('lobby').classList.add('hide');
+}
+
 // ───────────────────────── Session ─────────────────────────
 
 let net = null, isHost = false, me = 0, peer = null, connected = false;
@@ -365,6 +486,8 @@ $('copy').onclick = async () => {
   catch { $('copy').textContent = location.href; }
 };
 $('rematch').onclick = () => sendInput({ t: 'rematch' });
+$('menuBtn').onclick = () => { history.replaceState(null, '', location.pathname + location.search); location.reload(); };
+for (const el of document.querySelectorAll('[data-bot]')) el.onclick = () => startBot(el.dataset.bot);
 if (location.hash.length > 1) {
   $('joinCode').value = location.hash.slice(1).toUpperCase();
   $('join').click();
@@ -513,7 +636,7 @@ function drawHero(p, i, t) {
   ctx.fillStyle = '#000a'; ctx.fillRect(bx - 1, by - 1, bw + 2, 8);
   ctx.fillStyle = i === me ? '#5fe08a' : '#ff5d5d'; ctx.fillRect(bx, by, bw * p.hp / MAX_HP, 6);
   ctx.fillStyle = '#fff'; ctx.font = '600 10px system-ui'; ctx.textAlign = 'center';
-  ctx.fillText(i === me ? 'YOU' : 'ENEMY', p.x, by - 5);
+  ctx.fillText(i === me ? 'YOU' : bot ? 'BOT' : 'ENEMY', p.x, by - 5);
 }
 
 function centerText(txt, sub, color = '#fff') {
@@ -579,7 +702,7 @@ function render(v, dt, t) {
 
   ctx.font = '500 11px ui-monospace, monospace'; ctx.textAlign = 'left'; ctx.fillStyle = '#ffffff77';
   const ms = net_.rtt == null ? '…' : Math.round(net_.rtt) + 'ms';
-  ctx.fillText(isHost ? `ping ${ms} · host` : `ping ${ms} · ${net_.rate} upd/s · jitter ${Math.round(net_.jit * 1000)}ms · buffer ${Math.round(net_.delay * 1000)}ms`, 12, 20);
+  ctx.fillText(bot ? `vs bot · ${bot.level}` : isHost ? `ping ${ms} · host` : `ping ${ms} · ${net_.rate} upd/s · jitter ${Math.round(net_.jit * 1000)}ms · buffer ${Math.round(net_.delay * 1000)}ms`, 12, 20);
 
   if (v.ph === 'count') centerText(Math.ceil(v.pt) || 'FIGHT', 'Get ready');
   else if (v.ph === 'end') centerText(v.w === me ? 'ROUND WON' : 'ROUND LOST', null, v.w === me ? '#5fe08a' : '#ff6b6b');
@@ -643,9 +766,9 @@ function hostTick(now) {
   const dt = Math.min(0.25, (now - lastSim) / 1000); lastSim = now;
   if (!(isHost && connected && S)) return;
   acc += dt;
-  while (acc >= TICK) { step(TICK); acc -= TICK; }
+  while (acc >= TICK) { if (bot) botThink(TICK); step(TICK); acc -= TICK; }
   sendAcc += dt;
-  if (sendAcc >= 1 / 30) { sendAcc %= 1 / 30; net.send('st', snapshot(), peer); }
+  if (sendAcc >= 1 / 30) { sendAcc %= 1 / 30; if (peer) net.send('st', snapshot(), peer); }
 }
 
 // Browsers freeze requestAnimationFrame and throttle timers in hidden tabs, which
@@ -653,7 +776,7 @@ function hostTick(now) {
 // simulation is driven from one whenever the tab is not visible.
 try {
   const w = new Worker(URL.createObjectURL(new Blob(['setInterval(()=>postMessage(0),16)'], { type: 'text/javascript' })));
-  w.onmessage = () => { if (document.hidden) hostTick(performance.now()); };
+  w.onmessage = () => { if (document.hidden && !bot) hostTick(performance.now()); };
 } catch {}
 
 function frame(now) {
