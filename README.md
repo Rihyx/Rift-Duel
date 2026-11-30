@@ -59,3 +59,7 @@ To try it alone, add `?local` to the URL and open the game in two tabs of the sa
 - **The host is trusted.** The host's browser is the authority on game state, so this suits friendly matches, not competitive play.
 - **The host must stay visible.** Browsers throttle background tabs, which pauses the simulation.
 - **Nothing persists.** There is no matchmaking, ranking, or saved history. If a player leaves, the match ends.
+
+## License
+
+[MIT](LICENSE)
