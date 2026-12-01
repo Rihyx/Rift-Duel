@@ -281,10 +281,12 @@ function snapshot() {
 
 // react: seconds before it responds to a threat · aim: aiming error · dodge: chance to
 // react to a given threat at all · gap: pause between casts · lead: how well it leads targets
+// aggro: how much of the time it presses the attack instead of dawdling · ult: chance to
+// use Meteor when it could
 const BOT_LEVELS = {
-  easy: { react: 0.5, aim: 0.24, dodge: 0.3, gap: [1.1, 2.0], lead: 0.3 },
-  normal: { react: 0.28, aim: 0.1, dodge: 0.65, gap: [0.5, 1.1], lead: 0.8 },
-  hard: { react: 0.13, aim: 0.03, dodge: 0.92, gap: [0.2, 0.5], lead: 1 },
+  easy: { react: 0.9, aim: 0.7, dodge: 0.08, gap: [2.6, 4.6], lead: 0, aggro: 0.3, ult: 0.25 },
+  normal: { react: 0.28, aim: 0.1, dodge: 0.65, gap: [0.5, 1.1], lead: 0.8, aggro: 0.9, ult: 1 },
+  hard: { react: 0.13, aim: 0.03, dodge: 0.92, gap: [0.2, 0.5], lead: 1, aggro: 1, ult: 1 },
 };
 let bot = null;
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -358,7 +360,7 @@ function botThink(dt) {
       y: e.y + bot.vy * t * bot.lead + rnd(-1, 1) * spread * bot.aim,
     });
     let cast = null;
-    if (b.cd[3] <= 0 && d < SKILLS[3].range + 60 && (e.slow > 0.7 || Math.random() < 0.2)) cast = { i: 3, ...aimAt(1.0, 260) };
+    if (b.cd[3] <= 0 && d < SKILLS[3].range + 60 && (e.slow > 0.7 || Math.random() < 0.2) && Math.random() < bot.ult) cast = { i: 3, ...aimAt(1.0, 260) };
     else if (b.cd[2] <= 0 && d < SKILLS[2].range + 40) cast = { i: 2, ...aimAt(0.45, 220) };
     else if (b.cd[0] <= 0 && los && d < 640) cast = { i: 0, ...aimAt(d / SKILLS[0].speed, d * 1.2) };
     else if (b.cd[1] <= 0 && b.hp < 40 && e.hp > b.hp && d < 220) cast = { i: 1, x: b.x - (e.x - b.x), y: b.y - (e.y - b.y) };
@@ -369,7 +371,12 @@ function botThink(dt) {
 
   // 4. Positioning: attack when it has a shot, flank when blocked, strafe now and then.
   if (bot.moveT > 0) return;
-  if (!los) {
+  if (Math.random() > bot.aggro) {
+    // Lose focus for a moment: stand around or drift somewhere nearby.
+    if (Math.random() < 0.5) act({ t: 'stop' });
+    else moveTo(b.x + rnd(-160, 160), b.y + rnd(-160, 160));
+    bot.moveT = rnd(0.9, 1.8);
+  } else if (!los) {
     // Find the nearest spot around the player with a clear line of fire.
     let best = null, bd = 1e9;
     for (let k = 0; k < 12; k++) {
